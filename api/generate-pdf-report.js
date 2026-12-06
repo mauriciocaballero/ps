@@ -108,34 +108,62 @@ function performanceGrade(score) {
     ? "B - Bueno"
     : score >= 50
     ? "C - Necesita mejoras"
-    : "D - Crítico";
+    : "D - Priorizar revisión";
 }
 
-function classifyAudit(audit) {
-  const mode = audit?.scoreDisplayMode;
-  const score = audit?.score;
+const SPEED_METRICS = [
+  { id: "first-contentful-paint", key: "fcp", label: "FCP" },
+  { id: "largest-contentful-paint", key: "lcp", label: "LCP" },
+  { id: "total-blocking-time", key: "tbt", label: "TBT" },
+  { id: "cumulative-layout-shift", key: "cls", label: "CLS" },
+  { id: "speed-index", key: "si", label: "Speed Index" },
+  { id: "interactive", key: "tti", label: "TTI" },
+];
 
-  // excluidos
-  if (mode === "notApplicable" || mode === "manual") return { include: false };
+const SPEED_METRIC_IDS = new Set(SPEED_METRICS.map(({ id }) => id));
 
-  // informative: lo incluimos PERO en infoPoints
-  if (mode === "informative") return { include: true, bucket: "info" };
+function classifyAudit(id, audit, { categoryKey, weight }) {
+  const { scoreDisplayMode: mode, score, details, metricSavings } = audit;
+  if (SPEED_METRIC_IDS.has(id) || ["notApplicable", "manual", "error"].includes(mode)) {
+    return null;
+  }
 
-  // si no hay score, no lo usamos en good/bad
-  if (score === null || score === undefined) return { include: false };
+  if (id === "valid-source-maps") {
+    return score === 1
+      ? null
+      : { bucket: "info", description: "Los mapas de origen facilitan la depuración. Publicarlos es opcional y depende de la política del equipo." };
+  }
+  if (mode === "informative") return { bucket: "info" };
+  if (typeof score !== "number") return null;
+  if (score === 1) return { bucket: "good" };
 
-  // binary: 1 pass, 0 fail
-  if (mode === "binary") return { include: true, bucket: score === 1 ? "good" : "bad", score };
+  if (categoryKey === "performance") {
+    const savingsMs = Math.max(
+      0,
+      details?.overallSavingsMs || 0,
+      ...Object.values(metricSavings || {}).filter(Number.isFinite)
+    );
+    const savingsBytes = details?.overallSavingsBytes || 0;
+    if (savingsMs < 100 && savingsBytes < 50_000) return { bucket: "info" };
+    return {
+      bucket: "bad",
+      severity: savingsMs >= 500 ? "high" : "medium",
+      savingsMs,
+      savingsBytes,
+    };
+  }
 
-  // numeric/otros: umbral 0.9
-  return { include: true, bucket: score >= 0.9 ? "good" : "bad", score };
-}
-
-function severityFromScore(score0to1) {
-  // severidad para BAD
-  if (score0to1 <= 0.5) return "critical"; // rojo
-  if (score0to1 < 0.9) return "high"; // naranja
-  return "medium"; // amarillo (raro en bad, pero por si cambias umbral)
+  if (mode === "binary" && score === 0 && weight > 0) {
+    if (id === "is-crawlable") {
+      return {
+        bucket: "bad",
+        severity: "high",
+        description: "Si esta URL debe aparecer en buscadores, verifica el bloqueo de indexación detectado. En una página privada o de pruebas puede ser intencional.",
+      };
+    }
+    return { bucket: "bad", severity: "medium" };
+  }
+  return { bucket: "info" };
 }
 
 function metricStatusFromScore(score0to1) {
@@ -152,7 +180,9 @@ function buildAuditIndex(lhr) {
   const cats = lhr.categories || {};
   for (const [catKey, cat] of Object.entries(cats)) {
     for (const ref of cat.auditRefs || []) {
-      out[ref.id] = { categoryKey: catKey, groupKey: ref.group || null };
+      if (!out[ref.id] || ref.weight > out[ref.id].weight) {
+        out[ref.id] = { categoryKey: catKey, weight: ref.weight || 0 };
+      }
     }
   }
   return out;
@@ -163,17 +193,8 @@ function pickAudit(lhr, id) {
 }
 
 function buildSpeedMetrics(lhr) {
-  const metrics = [
-    { id: "first-contentful-paint", key: "fcp", label: "FCP" },
-    { id: "largest-contentful-paint", key: "lcp", label: "LCP" },
-    { id: "total-blocking-time", key: "tbt", label: "TBT" },
-    { id: "cumulative-layout-shift", key: "cls", label: "CLS" },
-    { id: "speed-index", key: "si", label: "Speed Index" },
-    { id: "interactive", key: "tti", label: "TTI" },
-  ];
-
   const items = [];
-  for (const m of metrics) {
+  for (const m of SPEED_METRICS) {
     const a = pickAudit(lhr, m.id);
     if (!a) continue;
     items.push({
@@ -210,19 +231,15 @@ function processPageSpeedData(psiData) {
     const audit = audits[auditId];
     if (!audit) continue;
 
-    const c = classifyAudit(audit);
-    if (!c.include) continue;
+    const c = classifyAudit(auditId, audit, meta);
+    if (!c) continue;
 
     const category = categoryLabel(meta.categoryKey);
     const title = audit.title || auditId;
-    const description = stripMdLinks(audit.description || "").trim();
+    const description = c.description || stripMdLinks(audit.description || "").trim();
     const displayValue = audit.displayValue || "";
 
-    if (
-      c.bucket === "info" ||
-      audit.scoreDisplayMode === "numeric" && audit.score === null ||
-      audit.scoreDisplayMode === "binary" && audit.score === null
-    ) {
+    if (c.bucket === "info") {
       infoPointsAll.push({
         category,
         title,
@@ -250,13 +267,15 @@ function processPageSpeedData(psiData) {
     }
 
     // bad
-    const sev = severityFromScore(c.score);
+    const sev = c.severity;
     badPointsAll.push({
       category,
       title,
       description: description || "Esta auditoría requiere atención.",
       displayValue,
       severity: sev,
+      savingsMs: c.savingsMs || 0,
+      savingsBytes: c.savingsBytes || 0,
       emoji: sev === "critical" ? "🔴" : sev === "high" ? "🟠" : "🟡",
     });
   }
@@ -266,6 +285,8 @@ function processPageSpeedData(psiData) {
   badPointsAll.sort(
     (a, b) =>
       (sevOrder[a.severity] ?? 9) - (sevOrder[b.severity] ?? 9) ||
+      b.savingsMs - a.savingsMs ||
+      b.savingsBytes - a.savingsBytes ||
       a.category.localeCompare(b.category) ||
       a.title.localeCompare(b.title)
   );
@@ -281,7 +302,7 @@ function processPageSpeedData(psiData) {
   );
 
   // Recortes para PDF legible (ajústalo)
-  const MAX_BAD = 14;
+  const MAX_BAD = 6;
   const MAX_GOOD = 12;
   const MAX_INFO = 10;
 
