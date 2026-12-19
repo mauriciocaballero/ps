@@ -9,17 +9,18 @@ export default async function handler(req, res) {
   }
 
   try {
-    const { psiData, clientName, siteUrl, email, phone } = req.body;
+    const { psiData, clientName, siteUrl, email, phone, lang } = req.body;
+    const language = String(lang || "").toLowerCase().startsWith("en") ? "en" : "es";
 
     if (!psiData || !psiData.lighthouseResult) {
       return res.status(400).json({ error: "Invalid PageSpeed data" });
     }
 
-    const processed = processPageSpeedData(psiData);
+    const processed = processPageSpeedData(psiData, language);
 
-    const siteName = extractSiteName(siteUrl);
+    const siteName = extractSiteName(siteUrl, language);
 
-    const reportDate = new Date().toLocaleDateString("es-MX", {
+    const reportDate = new Date().toLocaleDateString(language === "en" ? "en-US" : "es-MX", {
       year: "numeric",
       month: "long",
       day: "numeric",
@@ -62,12 +63,12 @@ export default async function handler(req, res) {
 // --------------------------------------------
 // Helpers
 // --------------------------------------------
-function extractSiteName(url) {
+function extractSiteName(url, lang = "es") {
   try {
     const u = new URL(url);
     return u.hostname.replace(/^www\./, "");
   } catch {
-    return "Sitio Web";
+    return lang === "en" ? "Website" : "Sitio Web";
   }
 }
 
@@ -86,14 +87,14 @@ function stripMdLinks(text = "") {
   return String(text).replace(/\[([^\]]+)\]\([^)]+\)/g, "$1");
 }
 
-function categoryLabel(catKey) {
+function categoryLabel(catKey, lang = "es") {
   const map = {
     performance: "Performance",
     seo: "SEO",
-    accessibility: "Accesibilidad",
+    accessibility: lang === "en" ? "Accessibility" : "Accesibilidad",
     "best-practices": "Best Practices",
   };
-  return map[catKey] || "General";
+  return map[catKey] || (lang === "en" ? "General" : "General");
 }
 
 function getScorePercent(cat) {
@@ -101,14 +102,15 @@ function getScorePercent(cat) {
   return Math.round(cat.score * 100);
 }
 
-function performanceGrade(score) {
+function performanceGrade(score, lang = "es") {
+  const en = lang === "en";
   return score >= 90
-    ? "A - Excelente"
+    ? (en ? "A - Excellent" : "A - Excelente")
     : score >= 75
-    ? "B - Bueno"
+    ? (en ? "B - Good" : "B - Bueno")
     : score >= 50
-    ? "C - Necesita mejoras"
-    : "D - Priorizar revisión";
+    ? (en ? "C - Needs improvement" : "C - Necesita mejoras")
+    : (en ? "D - Prioritize review" : "D - Priorizar revisión");
 }
 
 const SPEED_METRICS = [
@@ -122,7 +124,8 @@ const SPEED_METRICS = [
 
 const SPEED_METRIC_IDS = new Set(SPEED_METRICS.map(({ id }) => id));
 
-function classifyAudit(id, audit, { categoryKey, weight }) {
+function classifyAudit(id, audit, { categoryKey, weight }, lang = "es") {
+  const en = lang === "en";
   const { scoreDisplayMode: mode, score, details, metricSavings } = audit;
   if (SPEED_METRIC_IDS.has(id) || ["notApplicable", "manual", "error"].includes(mode)) {
     return null;
@@ -131,7 +134,7 @@ function classifyAudit(id, audit, { categoryKey, weight }) {
   if (id === "valid-source-maps") {
     return score === 1
       ? null
-      : { bucket: "info", description: "Los mapas de origen facilitan la depuración. Publicarlos es opcional y depende de la política del equipo." };
+      : { bucket: "info", description: en ? "Source maps make debugging easier. Publishing them is optional and depends on the team's policy." : "Los mapas de origen facilitan la depuración. Publicarlos es opcional y depende de la política del equipo." };
   }
   if (mode === "informative") return { bucket: "info" };
   if (typeof score !== "number") return null;
@@ -158,7 +161,7 @@ function classifyAudit(id, audit, { categoryKey, weight }) {
       return {
         bucket: "bad",
         severity: "high",
-        description: "Si esta URL debe aparecer en buscadores, verifica el bloqueo de indexación detectado. En una página privada o de pruebas puede ser intencional.",
+        description: en ? "If this URL should appear in search engines, check the indexing block we detected. On a private or staging page it may be intentional." : "Si esta URL debe aparecer en buscadores, verifica el bloqueo de indexación detectado. En una página privada o de pruebas puede ser intencional.",
       };
     }
     return { bucket: "bad", severity: "medium" };
@@ -211,7 +214,8 @@ function buildSpeedMetrics(lhr) {
 // --------------------------------------------
 // Main processing
 // --------------------------------------------
-function processPageSpeedData(psiData) {
+function processPageSpeedData(psiData, lang = "es") {
+  const en = lang === "en";
   const lhr = psiData.lighthouseResult;
   const audits = lhr.audits || {};
   const categories = lhr.categories || {};
@@ -231,10 +235,10 @@ function processPageSpeedData(psiData) {
     const audit = audits[auditId];
     if (!audit) continue;
 
-    const c = classifyAudit(auditId, audit, meta);
+    const c = classifyAudit(auditId, audit, meta, lang);
     if (!c) continue;
 
-    const category = categoryLabel(meta.categoryKey);
+    const category = categoryLabel(meta.categoryKey, lang);
     const title = audit.title || auditId;
     const description = c.description || stripMdLinks(audit.description || "").trim();
     const displayValue = audit.displayValue || "";
@@ -245,7 +249,7 @@ function processPageSpeedData(psiData) {
         title,
         description:
           description ||
-          "Este punto no afecta directamente la puntuación, pero aporta información relevante.",
+          (en ? "This item does not directly affect the score, but it provides relevant information." : "Este punto no afecta directamente la puntuación, pero aporta información relevante."),
         displayValue,
         severity: "info",
         emoji: "ℹ️",
@@ -257,7 +261,7 @@ function processPageSpeedData(psiData) {
       goodPointsAll.push({
         category,
         title,
-        description: description || "Esta auditoría está aprobada.",
+        description: description || (en ? "This audit passed." : "Esta auditoría está aprobada."),
         displayValue,
         severity: "pass",
         // emoji opcional (por si luego ya renderiza)
@@ -271,7 +275,7 @@ function processPageSpeedData(psiData) {
     badPointsAll.push({
       category,
       title,
-      description: description || "Esta auditoría requiere atención.",
+      description: description || (en ? "This audit needs attention." : "Esta auditoría requiere atención."),
       displayValue,
       severity: sev,
       savingsMs: c.savingsMs || 0,
@@ -322,7 +326,7 @@ function processPageSpeedData(psiData) {
     seoScore,
     accessibilityScore,
     bestPracticesScore,
-    performanceGrade: performanceGrade(performanceScore),
+    performanceGrade: performanceGrade(performanceScore, lang),
 
     metrics: metricsObj,
     speedMetrics,
