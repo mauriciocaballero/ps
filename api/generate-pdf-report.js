@@ -223,7 +223,7 @@ function buildAgenticBrowsing(lhr, lang = "es") {
     label: `${passed}/${total}`,
     passed,
     total,
-    status: passed === total ? "ok" : passed >= total / 2 ? "warn" : "bad",
+    status: passed === total ? "good" : passed >= total / 2 ? "warn" : "bad",
     summary:
       passed === total
         ? en
