@@ -32,6 +32,7 @@ export default async function handler(req, res) {
       success: true,
       language,
       templateId,
+      pdfUrl: `https://pdf-api.io/api/templates/${templateId}/pdf`,
       filename: `reporte-${sanitizeFilename(clientName)}-${Date.now()}.pdf`,
 
       performanceScore: processed.performanceScore,
