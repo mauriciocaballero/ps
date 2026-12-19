@@ -40,6 +40,7 @@ export default async function handler(req, res) {
       accessibilityScore: processed.accessibilityScore,
       bestPracticesScore: processed.bestPracticesScore,
       performanceGrade: processed.performanceGrade,
+      agenticBrowsing: processed.agenticBrowsing,
 
       // Métricas (objeto + array para iterar fácil en el template)
       metrics: processed.metrics,
@@ -187,6 +188,7 @@ function buildAuditIndex(lhr) {
   const out = {};
   const cats = lhr.categories || {};
   for (const [catKey, cat] of Object.entries(cats)) {
+    if (catKey === "agentic-browsing") continue; // se procesa aparte (buildAgenticBrowsing)
     for (const ref of cat.auditRefs || []) {
       if (!out[ref.id] || ref.weight > out[ref.id].weight) {
         out[ref.id] = { categoryKey: catKey, weight: ref.weight || 0 };
@@ -194,6 +196,45 @@ function buildAuditIndex(lhr) {
     }
   }
   return out;
+}
+
+// Categoría "Agentic Browsing" de Lighthouse: no tiene score 0-100, es una fracción de checks aprobados.
+function buildAgenticBrowsing(lhr, lang = "es") {
+  const cat = lhr?.categories?.["agentic-browsing"];
+  if (!cat) return null;
+  const en = lang === "en";
+  const items = [];
+  for (const ref of cat.auditRefs || []) {
+    const a = lhr.audits?.[ref.id];
+    if (!a) continue;
+    const mode = a.scoreDisplayMode;
+    if (mode === "notApplicable" || mode === "manual" || mode === "informative" || mode === "error") continue;
+    if (typeof a.score !== "number") continue;
+    items.push({
+      title: a.title || ref.id,
+      description: stripMdLinks(a.description || "").trim(),
+      passed: a.score >= 0.9,
+    });
+  }
+  const total = items.length;
+  const passed = items.filter((i) => i.passed).length;
+  if (!total) return null;
+  return {
+    label: `${passed}/${total}`,
+    passed,
+    total,
+    status: passed === total ? "ok" : passed >= total / 2 ? "warn" : "bad",
+    summary:
+      passed === total
+        ? en
+          ? "Your site passes all AI-agent readiness checks."
+          : "Tu sitio pasa todas las verificaciones de preparación para agentes de IA."
+        : en
+        ? `Your site passes ${passed} of ${total} AI-agent readiness checks.`
+        : `Tu sitio pasa ${passed} de ${total} verificaciones de preparación para agentes de IA.`,
+    items,
+    failedItems: items.filter((i) => !i.passed),
+  };
 }
 
 function pickAudit(lhr, id) {
@@ -332,6 +373,8 @@ function processPageSpeedData(psiData, lang = "es") {
     accessibilityScore,
     bestPracticesScore,
     performanceGrade: performanceGrade(performanceScore, lang),
+
+    agenticBrowsing: buildAgenticBrowsing(lhr, lang),
 
     metrics: metricsObj,
     speedMetrics,
