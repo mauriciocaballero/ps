@@ -10,7 +10,9 @@ export default async function handler(req, res) {
 
   try {
     const { psiData, clientName, siteUrl, email, phone, lang } = req.body;
-    const language = String(lang || "").toLowerCase().startsWith("en") ? "en" : "es";
+    const detected = lang || psiData?.lighthouseResult?.configSettings?.locale || "";
+    const language = String(detected).toLowerCase().startsWith("en") ? "en" : "es";
+    const templateId = language === "en" ? "759745817180799" : "631733937330192";
 
     if (!psiData || !psiData.lighthouseResult) {
       return res.status(400).json({ error: "Invalid PageSpeed data" });
@@ -28,6 +30,8 @@ export default async function handler(req, res) {
 
     return res.status(200).json({
       success: true,
+      language,
+      templateId,
       filename: `reporte-${sanitizeFilename(clientName)}-${Date.now()}.pdf`,
 
       performanceScore: processed.performanceScore,
